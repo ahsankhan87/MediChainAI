@@ -12,6 +12,7 @@ import {
 import { useRoute, RouteProp } from '@react-navigation/native';
 
 type ActionParam = {
+  id?: string;
   action_id: string;
   title: string;
   mock_api_endpoint?: string;
@@ -37,10 +38,51 @@ interface StateField {
 }
 
 interface SimulationResponse {
-  execution_log: LogLine[];
-  before_state: StateField[];
-  after_state: StateField[];
+  execution_log?: any[];
+  before_state?: StateField[] | Record<string, any>;
+  after_state?: StateField[] | Record<string, any>;
 }
+
+const normalizeLevel = (value: string): LogLine['level'] => {
+  const status = String(value || '').toLowerCase();
+  if (status === 'ok' || status === 'success') return 'success';
+  if (status === 'warn' || status === 'warning') return 'warning';
+  if (status === 'error' || status === 'failed') return 'error';
+  return 'info';
+};
+
+const normalizeExecutionLog = (raw: any[]): LogLine[] => {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const timestamp = String(entry.timestamp || new Date().toISOString());
+      const message = String(entry.message || entry.detail || entry.step || 'Event');
+      const level = normalizeLevel(entry.level || entry.status || 'info');
+      return { timestamp, message, level };
+    })
+    .filter((entry): entry is LogLine => Boolean(entry));
+};
+
+const normalizeState = (raw: StateField[] | Record<string, any> | undefined): StateField[] => {
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((entry) => entry && typeof entry === 'object')
+      .map((entry: any) => ({
+        label: String(entry.label || ''),
+        value: String(entry.value || ''),
+      }));
+  }
+
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw).map(([label, value]) => ({
+      label,
+      value: String(value),
+    }));
+  }
+
+  return [];
+};
 
 export default function SimulationScreen() {
   const route = useRoute<SimulationRouteProp>();
@@ -84,7 +126,7 @@ export default function SimulationScreen() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          action_id: action.action_id,
+          action_id: action.action_id || action.id,
           actions: [action],
         }),
       });
@@ -94,9 +136,14 @@ export default function SimulationScreen() {
       }
 
       const data: SimulationResponse = await response.json();
-      setAllLogs(data.execution_log || []);
-      setBeforeState(data.before_state || []);
-      setAfterState(data.after_state || []);
+      const normalizedLogs = normalizeExecutionLog(data.execution_log || []);
+      setAllLogs(normalizedLogs);
+      setBeforeState(normalizeState(data.before_state));
+      setAfterState(normalizeState(data.after_state));
+
+      if (normalizedLogs.length === 0) {
+        setSimulationComplete(true);
+      }
       
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Unknown error occurred.');
@@ -110,7 +157,10 @@ export default function SimulationScreen() {
     if (allLogs.length > 0 && simulationStarted && !loading) {
       let index = 0;
       const interval = setInterval(() => {
-        setVisibleLogs(prev => [...prev, allLogs[index]]);
+        const nextLog = allLogs[index];
+        if (nextLog) {
+          setVisibleLogs(prev => [...prev, nextLog]);
+        }
         index++;
         if (index >= allLogs.length) {
           clearInterval(interval);
